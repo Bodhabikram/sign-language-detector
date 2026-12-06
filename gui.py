@@ -1,26 +1,35 @@
 """Desktop GUI for webcam-based ASL alphabet recognition and text composition."""
 
-import json
-import os
 import queue
 import threading
-from collections import deque
 
 import cv2
 import mediapipe as mp
-import numpy as np
-import tensorflow as tf
 import tkinter as tk
 from PIL import Image, ImageTk
 from tkinter import messagebox, ttk
 
-from config import CAMERA_INDEX, CONFIDENCE_THRESHOLD, LABELS_PATH, MODEL_PATH
-from preprocess_data import preprocess_single_image
+from config import CAMERA_INDEX, CONFIDENCE_THRESHOLD, SMOOTHING_WINDOW
+from inference import (
+    VoteSmoother,
+    hand_bounding_box,
+    model_input_for_frame,
+    predict_probabilities,
+    top_prediction,
+)
+from model_registry import (
+    get_model_spec,
+    load_class_names,
+    load_model,
+    model_keys,
+    validate_output,
+)
 
 WINDOW_TITLE = "ASL Sign Language Detector"
 PREVIEW_SIZE = (800, 520)
-SMOOTHING_WINDOW = 8
-BOX_PADDING_RATIO = 0.25
+MODEL_DISPLAY = {key: get_model_spec(key)["name"] for key in model_keys()}
+DISPLAY_TO_MODEL = {display: key for key, display in MODEL_DISPLAY.items()}
+INPUT_CHOICES = ("Hand crop", "Full frame")
 
 
 class SignLanguageGUI:
@@ -46,6 +55,8 @@ class SignLanguageGUI:
         self.prediction_text = tk.StringVar(value="--")
         self.confidence_text = tk.StringVar(value="Show a hand sign to the camera")
         self.sentence_text = tk.StringVar(value="")
+        self.model_var = tk.StringVar(value=MODEL_DISPLAY["mobilenet"])
+        self.input_var = tk.StringVar(value=INPUT_CHOICES[0])
 
         self._configure_styles()
         self._build_layout()
@@ -129,7 +140,42 @@ class SignLanguageGUI:
 
         side = tk.Frame(content, bg="#0f172a")
         side.grid(row=0, column=1, sticky="nsew")
-        side.rowconfigure(2, weight=1)
+        side.rowconfigure(3, weight=1)
+
+        model_card = tk.Frame(side, bg="#111c31", highlightthickness=1,
+                              highlightbackground="#263449")
+        model_card.pack(fill="x", pady=(0, 14))
+        tk.Label(
+            model_card,
+            text="MODEL",
+            font=("Segoe UI", 9, "bold"),
+            fg="#94a3b8",
+            bg="#111c31",
+        ).pack(anchor="w", padx=16, pady=(14, 4))
+        self.model_combo = ttk.Combobox(
+            model_card,
+            textvariable=self.model_var,
+            values=list(MODEL_DISPLAY.values()),
+            state="readonly",
+            font=("Segoe UI", 11),
+        )
+        self.model_combo.pack(fill="x", padx=16, pady=(0, 10))
+        self.model_combo.bind("<<ComboboxSelected>>", self._on_model_changed)
+        tk.Label(
+            model_card,
+            text="IMAGE INPUT",
+            font=("Segoe UI", 9, "bold"),
+            fg="#94a3b8",
+            bg="#111c31",
+        ).pack(anchor="w", padx=16, pady=(0, 4))
+        self.input_combo = ttk.Combobox(
+            model_card,
+            textvariable=self.input_var,
+            values=INPUT_CHOICES,
+            state="readonly",
+            font=("Segoe UI", 11),
+        )
+        self.input_combo.pack(fill="x", padx=16, pady=(0, 14))
 
         prediction_card = tk.Frame(side, bg="#111c31", highlightthickness=1,
                                    highlightbackground="#263449")
@@ -237,27 +283,13 @@ class SignLanguageGUI:
             pady=12,
         ).pack(fill="x")
 
-    @staticmethod
-    def _get_hand_box(landmarks, frame_width, frame_height):
-        x_values = [point.x * frame_width for point in landmarks.landmark]
-        y_values = [point.y * frame_height for point in landmarks.landmark]
-        x_min, x_max = min(x_values), max(x_values)
-        y_min, y_max = min(y_values), max(y_values)
-        box_width = x_max - x_min
-        box_height = y_max - y_min
-        x_min -= box_width * BOX_PADDING_RATIO
-        x_max += box_width * BOX_PADDING_RATIO
-        y_min -= box_height * BOX_PADDING_RATIO
-        y_max += box_height * BOX_PADDING_RATIO
-        side = max(x_max - x_min, y_max - y_min)
-        center_x = (x_min + x_max) / 2
-        center_y = (y_min + y_max) / 2
-        return (
-            max(0, int(center_x - side / 2)),
-            max(0, int(center_y - side / 2)),
-            min(frame_width, int(center_x + side / 2)),
-            min(frame_height, int(center_y + side / 2)),
-        )
+    def _on_model_changed(self, _event=None):
+        key = DISPLAY_TO_MODEL[self.model_var.get()]
+        is_image_model = get_model_spec(key)["kind"] == "image"
+        self.input_combo.configure(state="readonly" if is_image_model else "disabled")
+        if not is_image_model:
+            self.input_var.set(INPUT_CHOICES[0])
+        self.status_text.set(f"Selected model: {MODEL_DISPLAY[key]}.")
 
     def _publish(self, event):
         try:
@@ -278,6 +310,8 @@ class SignLanguageGUI:
         self._stop_event.clear()
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
+        self.model_combo.configure(state="disabled")
+        self.input_combo.configure(state="disabled")
         self.status_text.set("Starting camera and loading the model...")
         self._worker = threading.Thread(
             target=self._camera_worker,
@@ -295,22 +329,17 @@ class SignLanguageGUI:
         capture = None
         hand_tracker = None
         try:
-            if not os.path.isfile(MODEL_PATH):
-                raise FileNotFoundError(f"Model file not found: {MODEL_PATH}")
-            if not os.path.isfile(LABELS_PATH):
-                raise FileNotFoundError(f"Class labels not found: {LABELS_PATH}")
+            model_key = DISPLAY_TO_MODEL[self.model_var.get()]
+            spec = get_model_spec(model_key)
+            class_names = load_class_names(model_key)
+            model = load_model(model_key, compile_model=False)
+            validate_output(model, model_key, class_names)
 
-            with open(LABELS_PATH, "r", encoding="utf-8") as labels_file:
-                label_mapping = json.load(labels_file)
-            class_names = [
-                label_mapping[str(index)] for index in range(len(label_mapping))
-            ]
-            model = tf.keras.models.load_model(MODEL_PATH)
-            if model.output_shape[-1] != len(class_names):
-                raise ValueError(
-                    f"Model has {model.output_shape[-1]} outputs but the labels "
-                    f"file has {len(class_names)} classes."
-                )
+            crop_mode = (
+                "hand"
+                if spec["kind"] == "landmarks"
+                else ("full" if self.input_var.get() == INPUT_CHOICES[1] else "hand")
+            )
 
             capture = cv2.VideoCapture(CAMERA_INDEX)
             if not capture.isOpened():
@@ -324,82 +353,49 @@ class SignLanguageGUI:
                 min_detection_confidence=0.6,
                 min_tracking_confidence=0.6,
             )
-            recent_predictions = deque(maxlen=SMOOTHING_WINDOW)
-            self._publish(("status", "Camera is running. Hold a sign in view."))
+            smoother = VoteSmoother(SMOOTHING_WINDOW, len(class_names))
+            self._publish(("status", f"Running {spec['name']}. Hold a sign in view."))
 
             while not self._stop_event.is_set():
                 success, frame = capture.read()
                 if not success or frame is None:
                     raise RuntimeError("The camera opened but failed to provide a frame.")
 
-                model_frame = frame.copy()
                 frame_height, frame_width = frame.shape[:2]
-                rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                results = hand_tracker.process(rgb_frame)
+                results = hand_tracker.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                hand_landmarks = (
+                    results.multi_hand_landmarks[0]
+                    if results.multi_hand_landmarks
+                    else None
+                )
                 prediction_label = None
                 confidence = 0.0
 
-                if results.multi_hand_landmarks:
-                    hand_landmarks = results.multi_hand_landmarks[0]
+                if hand_landmarks is not None:
+                    model_input = model_input_for_frame(
+                        spec, frame, hand_landmarks, crop_mode=crop_mode
+                    )
+                    if model_input is not None:
+                        index, confidence = top_prediction(
+                            predict_probabilities(model, model_input)
+                        )
+                        index, confidence = smoother.add(index, confidence)
+                        prediction_label = class_names[index]
+
                     mp_drawing.draw_landmarks(
-                        frame,
-                        hand_landmarks,
-                        mp_hands.HAND_CONNECTIONS,
+                        frame, hand_landmarks, mp_hands.HAND_CONNECTIONS
                     )
-                    x_min, y_min, x_max, y_max = self._get_hand_box(
-                        hand_landmarks,
-                        frame_width,
-                        frame_height,
+                    left, top, right, bottom = hand_bounding_box(
+                        hand_landmarks, frame_width, frame_height
                     )
-
-                    if x_max > x_min and y_max > y_min:
-                        hand_crop = model_frame[y_min:y_max, x_min:x_max]
-                        processed_bgr = preprocess_single_image(
-                            hand_crop,
-                            tracker=None,
-                            isolate_hand=True,
-                            enhance_levels=True,
-                        )
-                        processed_rgb = cv2.cvtColor(
-                            processed_bgr,
-                            cv2.COLOR_BGR2RGB,
-                        )
-                        model_input = np.expand_dims(
-                            processed_rgb.astype(np.float32),
-                            axis=0,
-                        )
-                        probabilities = model.predict(model_input, verbose=0)[0]
-                        predicted_index = int(np.argmax(probabilities))
-                        confidence = float(probabilities[predicted_index])
-                        recent_predictions.append((predicted_index, confidence))
-
-                        vote_counts = np.bincount(
-                            [index for index, _ in recent_predictions],
-                            minlength=len(class_names),
-                        )
-                        smoothed_index = int(np.argmax(vote_counts))
-                        confidence = float(np.mean([
-                            score
-                            for index, score in recent_predictions
-                            if index == smoothed_index
-                        ]))
-                        prediction_label = class_names[smoothed_index]
-                        color = (
-                            (40, 200, 100)
-                            if confidence >= CONFIDENCE_THRESHOLD
-                            else (0, 165, 255)
-                        )
-                        cv2.rectangle(
-                            frame,
-                            (x_min, y_min),
-                            (x_max, y_max),
-                            color,
-                            2,
-                        )
-                    else:
-                        recent_predictions.clear()
+                    color = (
+                        (40, 200, 100)
+                        if confidence >= CONFIDENCE_THRESHOLD
+                        else (0, 165, 255)
+                    )
+                    cv2.rectangle(frame, (left, top), (right, bottom), color, 2)
                 else:
-                    recent_predictions.clear()
+                    smoother.clear()
 
                 if prediction_label is None:
                     overlay = "No hand detected"
@@ -442,6 +438,8 @@ class SignLanguageGUI:
                     if not self._closing:
                         self.start_button.configure(state="normal")
                         self.stop_button.configure(state="disabled")
+                        self.model_combo.configure(state="readonly")
+                        self._on_model_changed()
                         if self._stop_event.is_set():
                             self.status_text.set("Camera stopped.")
                 elif event[0] == "frame":
@@ -484,7 +482,7 @@ class SignLanguageGUI:
             self.add_space()
         elif label == "del":
             self.delete_character()
-        elif len(label) == 1 and label.isalpha():
+        elif len(label) == 1 and label.isalnum():
             self._sentence += label
             self._set_sentence()
             self.status_text.set(f"Added {label}.")
