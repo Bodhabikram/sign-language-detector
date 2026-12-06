@@ -14,6 +14,9 @@ resizing, because those change the picture MediaPipe has to find the hand in.
 
 Coordinates are stored aspect-correct: x*width, y*height, z*width, all divided
 by the longer image side. The live scripts must use the same convention.
+
+The ANN is trained from prepare_landmarks_dataset.py, which keeps the exact
+image-model split. Use this script only for standalone landmark exploration.
 """
 import os
 import json

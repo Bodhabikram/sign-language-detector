@@ -317,9 +317,10 @@ def compute_and_save_class_weights(train_samples, num_classes, save_path=None):
 # =====================================================================
 def build_processed_dataset(raw_dir=DEFAULT_RAW_DIR, output_dir=DEFAULT_PROCESSED_DIR,
                             augment_train=True, target_per_class=None, tracker=None,
-                            max_per_class=None, crop_hands=False):
+                            max_per_class=None, crop_hands=False, seed=42):
     
     print(f"Starting ASL dataset preprocessing from:\n -> Source: {raw_dir}\n -> Destination: {output_dir}\n")
+    random.seed(seed)
     raw_abs = os.path.normcase(os.path.abspath(raw_dir))
     output_abs = os.path.normcase(os.path.abspath(output_dir))
     common_path = os.path.commonpath((raw_abs, output_abs))
@@ -329,6 +330,7 @@ def build_processed_dataset(raw_dir=DEFAULT_RAW_DIR, output_dir=DEFAULT_PROCESSE
     samples, classes, class_to_idx = scan_and_label_dataset(
         raw_dir,
         max_per_class=max_per_class,
+        seed=seed,
     )
     num_classes = len(classes)
 
@@ -336,7 +338,7 @@ def build_processed_dataset(raw_dir=DEFAULT_RAW_DIR, output_dir=DEFAULT_PROCESSE
         print(f"[Warning] No valid images found in '{raw_dir}'. Please ensure your gesture images are located inside '{raw_dir}/<class_name>/'.")
         return
 
-    train_set, val_set = stratified_split(samples, train_ratio=0.80)
+    train_set, val_set = stratified_split(samples, train_ratio=0.80, seed=seed)
     compute_and_save_class_weights(train_set, num_classes)
 
     partitions = {
@@ -440,7 +442,7 @@ def build_processed_dataset(raw_dir=DEFAULT_RAW_DIR, output_dir=DEFAULT_PROCESSE
         "image_size": [IMG_SIZE, IMG_SIZE],
         "classes": classes,
         "num_classes": num_classes,
-        "split_seed": 42,
+        "split_seed": seed,
         "split_ratios": {"train": 0.80, "val": 0.20},
         "counts": split_counts,
         "splits": manifest_splits,
@@ -470,6 +472,7 @@ def main():
         action="store_true",
         help="Crop each image to the MediaPipe hand box used by the live app",
     )
+    parser.add_argument("--seed", type=int, default=42, help="Random seed for sampling/split/augmentation")
     args = parser.parse_args()
     if args.max_per_class is not None and args.max_per_class < 2:
         parser.error("--max-per-class must be at least 2")
@@ -480,6 +483,7 @@ def main():
         augment_train=not args.no_augment,
         max_per_class=args.max_per_class,
         crop_hands=args.crop_hands,
+        seed=args.seed,
     )
 
 

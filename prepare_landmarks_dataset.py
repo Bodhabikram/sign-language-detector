@@ -10,22 +10,13 @@ import mediapipe as mp
 import numpy as np
 
 from config import DATASET_MANIFEST_PATH, MODELS_DIR, RAW_ASL_DIR
+from dataset_utils import resolve_raw_path
 from extract_landmarks import detect_landmarks
 from landmark_features import NO_HAND_LABEL
 
 DEFAULT_OUTPUT_DIR = os.path.join(os.path.dirname(RAW_ASL_DIR), "landmarks_manifest")
 LABELS_PATH = os.path.join(MODELS_DIR, "landmarks_labels.json")
 REPORT_PATH = os.path.join(MODELS_DIR, "landmark_dataset_report.json")
-
-
-def raw_path_for_record(record):
-    base_name = os.path.splitext(os.path.basename(record["image"]))[0]
-    folder = os.path.join(RAW_ASL_DIR, record["class_name"])
-    for extension in (".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG"):
-        candidate = os.path.join(folder, base_name + extension)
-        if os.path.isfile(candidate):
-            return candidate
-    return None
 
 
 def main():
@@ -76,7 +67,7 @@ def main():
                     if used >= args.max_per_class:
                         continue
 
-                raw_path = raw_path_for_record(record)
+                raw_path = resolve_raw_path(record, RAW_ASL_DIR)
                 if raw_path is None:
                     missed += 1
                     continue
