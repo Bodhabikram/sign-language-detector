@@ -1,8 +1,8 @@
 """Train the sign classifier from the preprocessed JSON-manifest dataset."""
 
 import argparse
-import os
 import json
+import os
 import time
 
 import tensorflow as tf
@@ -13,6 +13,7 @@ from model import build_mobilenetv2_model, unfreeze_for_fine_tuning
 
 BEST_MODEL_PATH = os.path.join(MODELS_DIR, "best_mobilenetv2_stage1.keras")
 HISTORY_PATH = os.path.join(MODELS_DIR, "training_history.json")
+CLASS_WEIGHTS_PATH = os.path.join(MODELS_DIR, "class_weights.json")
 
 
 def make_callbacks(best_model_path=BEST_MODEL_PATH):
@@ -40,6 +41,20 @@ def make_callbacks(best_model_path=BEST_MODEL_PATH):
     ]
 
 
+def load_class_weights(path, num_classes):
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8") as weight_file:
+        raw = json.load(weight_file)
+    weights = {int(key): float(value) for key, value in raw.items()}
+    if len(weights) != num_classes:
+        print(
+            f"[Warning] class_weights.json has {len(weights)} entries for {num_classes} classes; ignoring it."
+        )
+        return None
+    return weights
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--epochs", type=int, default=EPOCHS, help="Stage-1 epochs")
@@ -54,6 +69,11 @@ def main():
         "--no-augment",
         action="store_true",
         help="Disable training augmentation (not recommended)",
+    )
+    parser.add_argument(
+        "--class-weights",
+        action="store_true",
+        help="Use models/class_weights.json during training (useful when classes are imbalanced)",
     )
     parser.add_argument(
         "--output",
@@ -92,6 +112,10 @@ def main():
     )
 
     print(f"Training with {len(classes)} classes: {classes}")
+    class_weight = load_class_weights(CLASS_WEIGHTS_PATH, len(classes)) if args.class_weights else None
+    if class_weight:
+        print(f"Using class weights from: {CLASS_WEIGHTS_PATH}")
+
     model = build_mobilenetv2_model(num_classes=len(classes), freeze_base=True)
     model.summary()
 
@@ -102,18 +126,24 @@ def main():
         validation_data=val_ds,
         epochs=args.epochs,
         callbacks=make_callbacks(args.best_output),
+        class_weight=class_weight,
         shuffle=False,
     )
 
     print("\n--- Stage 2: fine-tune the MobileNetV2 backbone ---")
-    model = unfreeze_for_fine_tuning(model, unfreeze_last_n=35, fine_tune_lr=1e-5)
-    stage2_history = model.fit(
-        train_ds,
-        validation_data=val_ds,
-        epochs=args.fine_tune_epochs,
-        callbacks=make_callbacks(args.best_output),
-        shuffle=False,
-    )
+    if args.fine_tune_epochs > 0:
+        model = unfreeze_for_fine_tuning(model, unfreeze_last_n=35, fine_tune_lr=1e-5)
+        stage2_history = model.fit(
+            train_ds,
+            validation_data=val_ds,
+            epochs=args.fine_tune_epochs,
+            callbacks=make_callbacks(args.best_output),
+            class_weight=class_weight,
+            shuffle=False,
+        )
+    else:
+        print("Fine-tuning skipped (--fine-tune-epochs 0).")
+        stage2_history = tf.keras.callbacks.History()
 
     combined_history = {}
     history_keys = set(stage1_history.history) | set(stage2_history.history)

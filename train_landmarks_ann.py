@@ -19,12 +19,10 @@ from sklearn.metrics import (
     recall_score,
 )
 
-from config import MODELS_DIR
+from config import LANDMARK_DATA_DIR, MODELS_DIR
 from landmark_features import FEATURE_DIM, augment_landmarks, normalize_landmarks
 
-DEFAULT_DATA_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "dataset", "landmarks_manifest"
-)
+DEFAULT_DATA_DIR = LANDMARK_DATA_DIR
 LABELS_PATH = os.path.join(MODELS_DIR, "landmarks_labels.json")
 MODEL_PATH = os.path.join(MODELS_DIR, "landmarks_ann.keras")
 BEST_PATH = os.path.join(MODELS_DIR, "landmarks_ann_best.keras")
@@ -35,8 +33,14 @@ CM_NORM_PATH = os.path.join(MODELS_DIR, "landmarks_confusion_matrix_normalized.p
 
 
 def load_split(path, label_to_index):
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            f"Landmark split not found: {path}. Run prepare_landmarks_dataset.py first."
+        )
     with open(path, "r", encoding="utf-8") as split_file:
         records = json.load(split_file)
+    if not records:
+        raise ValueError(f"Landmark split is empty: {path}")
     features = np.stack([normalize_landmarks(record["landmarks"]) for record in records])
     labels = np.array(
         [label_to_index[record["label"]] for record in records], dtype=np.int32
@@ -77,7 +81,7 @@ def build_model(num_classes):
     return model
 
 
-def save_confusion_matrixes(matrix, class_names):
+def save_confusion_matrices(matrix, class_names):
     display = ConfusionMatrixDisplay(matrix, display_labels=class_names)
     fig, ax = plt.subplots(figsize=(16, 14))
     display.plot(ax=ax, xticks_rotation=90, values_format="d", colorbar=True)
@@ -103,12 +107,35 @@ def save_confusion_matrixes(matrix, class_names):
     plt.close(fig)
 
 
+def load_class_weights(path, num_classes):
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8") as weight_file:
+        raw = json.load(weight_file)
+    weights = {}
+    for key, value in raw.items():
+        index = int(key)
+        if index < num_classes:
+            weights[index] = float(value)
+    return weights if len(weights) == num_classes else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--augment-copies", type=int, default=3)
+    parser.add_argument(
+        "--no-augment",
+        action="store_true",
+        help="Disable landmark jitter augmentation",
+    )
+    parser.add_argument(
+        "--class-weights",
+        action="store_true",
+        help="Use models/class_weights.json when class counts are imbalanced",
+    )
     args = parser.parse_args()
 
     if not os.path.isfile(LABELS_PATH):
@@ -130,7 +157,7 @@ def main():
     print(f"Train samples: {len(train_features)} | Validation samples: {len(val_features)}")
     print(f"Classes: {len(class_names)}")
 
-    if args.augment_copies > 0:
+    if args.augment_copies > 0 and not args.no_augment:
         train_features, train_labels = make_augmented(
             train_features, train_labels, args.augment_copies
         )
@@ -161,6 +188,12 @@ def main():
         ),
     ]
 
+    class_weight = load_class_weights(
+        os.path.join(MODELS_DIR, "class_weights.json"), num_classes
+    ) if args.class_weights else None
+    if class_weight:
+        print("Using class weights from: models/class_weights.json")
+
     history = model.fit(
         train_features,
         train_y,
@@ -168,6 +201,7 @@ def main():
         epochs=args.epochs,
         batch_size=args.batch_size,
         callbacks=callbacks,
+        class_weight=class_weight,
         verbose=2,
     )
 
@@ -205,7 +239,7 @@ def main():
         )
 
     matrix = confusion_matrix(val_labels, predictions, labels=list(range(num_classes)))
-    save_confusion_matrixes(matrix, class_names)
+    save_confusion_matrices(matrix, class_names)
 
     print(f"Model saved to: {MODEL_PATH}")
     print(f"Report saved to: {REPORT_PATH}")
