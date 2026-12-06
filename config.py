@@ -12,6 +12,19 @@ MODEL_PATH = os.environ.get(
 )
 LABELS_PATH = os.path.join(MODELS_DIR, "labels.json")
 PLOT_PATH = os.path.join(MODELS_DIR, "training_history.png")
+CNN_DIR = os.path.join(MODELS_DIR, "cnn")
+CNN_MODEL_PATH = os.environ.get(
+    "ASL_CNN_MODEL_PATH", os.path.join(CNN_DIR, "cnn_final.keras")
+)
+CNN_LABELS_PATH = os.path.join(CNN_DIR, "labels.json")
+LANDMARK_MODEL_PATH = os.environ.get(
+    "ASL_LANDMARK_MODEL_PATH", os.path.join(MODELS_DIR, "landmarks_ann.keras")
+)
+LANDMARK_LABELS_PATH = os.path.join(MODELS_DIR, "landmarks_labels.json")
+LANDMARK_DATA_DIR = os.path.join(DATA_DIR, "landmarks_manifest")
+MOBILENET_HISTORY_PATH = os.path.join(MODELS_DIR, "training_history.json")
+CNN_HISTORY_PATH = os.path.join(CNN_DIR, "training_history.json")
+LANDMARK_HISTORY_PATH = os.path.join(MODELS_DIR, "landmarks_training_history.json")
 
 # Model & Preprocessing Parameters
 IMG_SIZE = 160          # Smaller than 224 so CPU training stays feasible (~3x faster)
@@ -26,3 +39,5 @@ CAMERA_INDEX = 0        # Default webcam
 CONFIDENCE_THRESHOLD = 0.75  # Minimum probability to accept prediction
 BOX_PADDING = 25        # Pixel padding around detected hand bounding box
 PREDICTION_HISTORY_LEN = 10  # Smoothing window (majority vote over frames)
+BOX_PADDING_RATIO = 0.25
+SMOOTHING_WINDOW = 8
