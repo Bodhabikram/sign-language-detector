@@ -21,17 +21,16 @@ from sklearn.metrics import (
     recall_score,
 )
 
-from model import build_cnn_model
-
-
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, PROJECT_DIR)
+sys.path.insert(0, SCRIPT_DIR)
 
-from config import DATASET_MANIFEST_PATH, PROCESSED_DIR
+from config import CNN_DIR, DATASET_MANIFEST_PATH, PROCESSED_DIR
+from model import build_cnn_model
 
 MANIFEST_PATH = DATASET_MANIFEST_PATH
-OUTPUT_DIR = os.path.join(PROJECT_DIR, "models", "cnn")
+OUTPUT_DIR = CNN_DIR
 SEED = 42
 
 
@@ -75,7 +74,7 @@ def augment_image(image):
     return tf.clip_by_value(image, 0.0, 255.0)
 
 
-def load_datasets(batch_size, image_size):
+def load_datasets(batch_size, image_size, augment=True):
     manifest, class_names, _ = load_manifest()
     processed_root = os.path.abspath(PROCESSED_DIR)
     class_to_label = {name: index for index, name in enumerate(class_names)}
@@ -114,11 +113,13 @@ def load_datasets(batch_size, image_size):
                 reshuffle_each_iteration=True,
             )
 
-        def decode_image(path, label, augment=is_train):
+        apply_augmentation = is_train and augment
+
+        def decode_image(path, label, do_augment=apply_augmentation):
             image = tf.io.decode_jpeg(tf.io.read_file(path), channels=3)
             image = tf.image.resize(image, image_size)
             image = tf.cast(image, tf.float32)
-            if augment:
+            if do_augment:
                 image = augment_image(image)
             return image, label
 
@@ -219,12 +220,36 @@ def evaluate_and_save(best_model, val_ds, class_names, output_dir=OUTPUT_DIR):
     return accuracy, precision, recall, f1
 
 
+def load_class_weights(path, num_classes):
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8") as weight_file:
+        raw = json.load(weight_file)
+    weights = {int(key): float(value) for key, value in raw.items()}
+    if len(weights) != num_classes:
+        print(
+            f"[Warning] class_weights.json has {len(weights)} entries for {num_classes} classes; ignoring it."
+        )
+        return None
+    return weights
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--output-dir", default=OUTPUT_DIR)
     parser.add_argument("--model-ext", choices=(".keras", ".h5"), default=".keras")
+    parser.add_argument(
+        "--no-augment",
+        action="store_true",
+        help="Disable online training augmentation",
+    )
+    parser.add_argument(
+        "--class-weights",
+        action="store_true",
+        help="Use models/class_weights.json during training (useful when classes are imbalanced)",
+    )
     args = parser.parse_args()
     if args.epochs < 1 or args.batch_size < 1:
         parser.error("--epochs and --batch-size must be positive integers.")
@@ -232,7 +257,9 @@ def main():
     manifest, class_names, image_size = load_manifest()
     os.makedirs(args.output_dir, exist_ok=True)
     tf.keras.utils.set_random_seed(SEED)
-    (train_ds, val_ds), class_names = load_datasets(args.batch_size, image_size)
+    (train_ds, val_ds), class_names = load_datasets(
+        args.batch_size, image_size, augment=not args.no_augment
+    )
     print(f"Image size: {image_size} | Classes: {len(class_names)}")
     model = build_cnn_model(num_classes=len(class_names), input_shape=(*image_size, 3))
     model.summary()
@@ -241,12 +268,19 @@ def main():
     with open(os.path.join(args.output_dir, "labels.json"), "w", encoding="utf-8") as label_file:
         json.dump(labels, label_file, indent=2)
 
+    class_weight = load_class_weights(
+        os.path.join(os.path.dirname(args.output_dir), "class_weights.json"), len(class_names)
+    ) if args.class_weights else None
+    if class_weight:
+        print("Using class weights from: models/class_weights.json")
+
     start_time = time.time()
     history = model.fit(
         train_ds,
         validation_data=val_ds,
         epochs=args.epochs,
         callbacks=make_callbacks(args.output_dir, args.model_ext),
+        class_weight=class_weight,
     )
 
     best_model_path = os.path.join(args.output_dir, f"cnn_best{args.model_ext}")

@@ -5,7 +5,7 @@ from tensorflow.keras import layers, models
 
 
 def build_cnn_model(
-    num_classes: int = 29,
+    num_classes: int,
     input_shape: tuple[int, int, int] = (224, 224, 3),
     learning_rate: float = 1e-3,
     internal_size: int = 96,
