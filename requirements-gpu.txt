@@ -7,6 +7,8 @@ protobuf==3.19.6
 scikit-learn==1.5.2
 matplotlib==3.7.5
 pillow==10.4.0
+mediapipe==0.10.5
+opencv-contrib-python==4.11.0.86
 nvidia-cuda-runtime-cu11==11.8.89
 nvidia-cublas-cu11==11.11.3.6
 nvidia-cufft-cu11==10.9.0.58
