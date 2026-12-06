@@ -77,7 +77,9 @@ def load_landmark_data(key):
     )
     if np.any(labels < 0):
         raise ValueError("A landmark record has a label that is not in the labels file.")
-    dataset = tf.data.Dataset.from_tensor_slices((features, labels)).batch(64)
+    num_classes = len(class_names)
+    labels_onehot = tf.keras.utils.to_categorical(labels, num_classes=num_classes)
+    dataset = tf.data.Dataset.from_tensor_slices((features, labels_onehot)).batch(64)
     return dataset, class_names
 
 

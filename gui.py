@@ -51,6 +51,15 @@ class SignLanguageGUI:
         self._sentence = ""
         self._closing = False
 
+        # Auto-add timing parameters
+        self._auto_add_enabled = True
+        self._stability_timer = 0.0
+        self._stability_required = 2.0  # seconds of stable high confidence
+        self._last_stable_label = None
+        self._recently_autoadded = False
+        self._autoadd_cooldown = 1.5  # seconds to suppress manual add after auto-add
+        self._autoadd_cooldown_timer = 0.0
+
         self.status_text = tk.StringVar(value="Ready. Start the camera to begin.")
         self.prediction_text = tk.StringVar(value="--")
         self.confidence_text = tk.StringVar(value="Show a hand sign to the camera")
@@ -356,6 +365,10 @@ class SignLanguageGUI:
             smoother = VoteSmoother(SMOOTHING_WINDOW, len(class_names))
             self._publish(("status", f"Running {spec['name']}. Hold a sign in view."))
 
+            # Auto-add timer state
+            self._stability_timer = 0.0
+            self._last_stable_label = None
+
             while not self._stop_event.is_set():
                 success, frame = capture.read()
                 if not success or frame is None:
@@ -396,6 +409,38 @@ class SignLanguageGUI:
                     cv2.rectangle(frame, (left, top), (right, bottom), color, 2)
                 else:
                     smoother.clear()
+                    self._stability_timer = 0.0
+                    self._last_stable_label = None
+
+                # Auto-add logic: if high confidence is stable for _stability_required seconds,
+                # automatically add the sign to the text area
+                if prediction_label is not None and confidence >= CONFIDENCE_THRESHOLD:
+                    if prediction_label == self._last_stable_label:
+                        self._stability_timer += 0.04  # ~25 FPS; adjust if needed
+                        if self._stability_timer >= self._stability_required:
+                            # Auto-add this sign
+                            self._sentence += prediction_label
+                            if len(prediction_label) == 1 and prediction_label.isalnum():
+                                pass  # just add the letter
+                            else:
+                                self._sentence += prediction_label + " "
+                            self._set_sentence()
+                            self.status_text.set(f"Auto-added {prediction_label}.")
+                            # Reset timer and start cooldown
+                            self._stability_timer = 0.0
+                            self._last_stable_label = None
+                            self._recently_autoadded = True
+                            self._autoadd_cooldown_timer = self._autoadd_cooldown
+                    else:
+                        # New label detected, start timer fresh
+                        self._last_stable_label = prediction_label
+                        self._stability_timer = 0.0
+                        self._recently_autoadded = False
+                else:
+                    # No high-confidence prediction, reset timer
+                    self._stability_timer = 0.0
+                    self._last_stable_label = None
+                    self._recently_autoadded = False
 
                 if prediction_label is None:
                     overlay = "No hand detected"
@@ -413,6 +458,12 @@ class SignLanguageGUI:
                     2,
                     cv2.LINE_AA,
                 )
+                # Decrement auto-add cooldown timer
+                if self._recently_autoadded:
+                    self._autoadd_cooldown_timer -= 0.04
+                    if self._autoadd_cooldown_timer <= 0.0:
+                        self._recently_autoadded = False
+
                 self._publish(("frame", frame, prediction_label, confidence))
         except Exception as error:
             self._publish(("error", str(error)))
@@ -473,6 +524,10 @@ class SignLanguageGUI:
             return
         if self._current_confidence < CONFIDENCE_THRESHOLD:
             self.status_text.set("Prediction confidence is low; hold the sign steady and try again.")
+            return
+        # If we just auto-added, suppress manual add for a short cooldown
+        if self._recently_autoadded:
+            self.status_text.set("Recently auto-added; wait before manually adding.")
             return
 
         label = self._current_label

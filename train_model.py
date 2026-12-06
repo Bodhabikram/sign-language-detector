@@ -154,7 +154,7 @@ def main():
         )
     combined_history["stage1_epochs"] = len(stage1_history.epoch)
     with open(args.history_output, "w", encoding="utf-8") as history_file:
-        json.dump(combined_history, history_file, indent=2)
+        json.dump(combined_history, history_file, indent=2, default=float)
 
     model.save(args.output)
     val_loss, val_accuracy = model.evaluate(val_ds, verbose=1)
