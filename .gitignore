@@ -1,13 +1,22 @@
+# Virtual environments
 venv/
 venv_gpu/
-__pycache__/
-*.pyc
+.venv/
 
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Local data and generated artifacts
 dataset/
+models/
 *.zip
 *.mp4
 *.avi
 *.mov
 
-models/
+# Environment / OS
 .env
+.DS_Store
+Thumbs.db
