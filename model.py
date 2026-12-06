@@ -46,6 +46,8 @@ def build_mobilenetv2_model(num_classes: int, freeze_base: bool = True) -> tf.ke
     return model
 
 def unfreeze_for_fine_tuning(model: tf.keras.Model, unfreeze_last_n: int = 30, fine_tune_lr: float = 1e-5):
+    if unfreeze_last_n < 1:
+        return model
 
     base_model = None
     for layer in model.layers:

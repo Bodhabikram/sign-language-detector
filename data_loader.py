@@ -12,6 +12,7 @@ from config import (
     IMG_SIZE,
     PROCESSED_DIR,
 )
+from dataset_utils import path_within
 
 
 def load_dataset_manifest():
@@ -94,8 +95,10 @@ def get_datasets(batch_size=BATCH_SIZE, augment_train=False):
                 raise ValueError(f"Missing image path in '{split_name}' record: {record}")
 
             absolute_path = os.path.abspath(os.path.join(processed_root, image_path))
-            if os.path.commonpath((processed_root, absolute_path)) != processed_root:
+            if not path_within(absolute_path, processed_root):
                 raise ValueError(f"Image path escapes the processed dataset: {image_path}")
+            if not os.path.isfile(absolute_path):
+                raise FileNotFoundError(f"Dataset image not found: {absolute_path}")
             image_paths.append(absolute_path)
             labels.append(label)
 
